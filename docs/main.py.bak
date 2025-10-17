@@ -1,0 +1,263 @@
+import pygame
+import random
+import math
+from enum import Enum
+from dataclasses import dataclass
+from typing import List, Tuple
+
+# Initialize Pygame
+pygame.init()
+
+# Constants
+WINDOW_WIDTH = 1200
+WINDOW_HEIGHT = 600
+FPS = 60
+LANE_HEIGHT = 60
+NUM_LANES = 3
+ROAD_WIDTH = NUM_LANES * LANE_HEIGHT
+
+CAR_WIDTH = 40
+CAR_HEIGHT = 25
+MAX_SPEED = 8
+MIN_SPEED = 0
+ACCELERATION = 0.3
+DECELERATION = 0.5
+
+# Colors
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+GRAY = (50, 50, 50)
+LIGHT_GRAY = (100, 100, 100)
+RED = (255, 0, 0)
+GREEN = (0, 200, 0)
+YELLOW = (255, 255, 0)
+BLUE = (100, 150, 255)
+DARK_RED = (180, 0, 0)
+
+class TrafficLightState(Enum):
+    RED = 1
+    YELLOW = 2
+    GREEN = 3
+
+@dataclass
+class TrafficLight:
+    x: float
+    red_duration: int
+    yellow_duration: int
+    green_duration: int
+    current_state: TrafficLightState
+    timer: int
+    
+    def update(self):
+        self.timer -= 1
+        if self.timer <= 0:
+            if self.current_state == TrafficLightState.GREEN:
+                self.current_state = TrafficLightState.YELLOW
+                self.timer = self.yellow_duration
+            elif self.current_state == TrafficLightState.YELLOW:
+                self.current_state = TrafficLightState.RED
+                self.timer = self.red_duration
+            elif self.current_state == TrafficLightState.RED:
+                self.current_state = TrafficLightState.GREEN
+                self.timer = self.green_duration
+    
+    def get_color(self):
+        if self.current_state == TrafficLightState.RED:
+            return RED
+        elif self.current_state == TrafficLightState.YELLOW:
+            return YELLOW
+        return GREEN
+
+class Car:
+    def __init__(self, x: float, y: float, lane: int):
+        self.x = x
+        self.y = y
+        self.lane = lane
+        self.speed = random.uniform(3, MAX_SPEED)
+        self.desired_speed = self.speed
+        self.color = (random.randint(100, 255), random.randint(100, 255), random.randint(100, 255))
+        self.acceleration = 0
+        
+    def update(self, cars: List['Car'], traffic_light: TrafficLight):
+        # Calculate desired speed based on traffic light
+        light_x = traffic_light.x
+        distance_to_light = light_x - (self.x + CAR_WIDTH)
+        
+        # If close to light and it's red, slow down
+        if 0 < distance_to_light < 150:
+            if traffic_light.current_state == TrafficLightState.RED:
+                self.desired_speed = max(0, (distance_to_light / 150) * MAX_SPEED * 0.5)
+            elif traffic_light.current_state == TrafficLightState.YELLOW:
+                self.desired_speed = max(0, (distance_to_light / 150) * MAX_SPEED * 0.7)
+            else:
+                self.desired_speed = MAX_SPEED
+        else:
+            self.desired_speed = MAX_SPEED
+        
+        # Avoid other cars in the same lane
+        min_distance = 60
+        for car in cars:
+            if car is not self and car.lane == self.lane:
+                dx = car.x - (self.x + CAR_WIDTH)
+                if 0 < dx < min_distance:
+                    self.desired_speed = min(self.desired_speed, car.speed - 0.5)
+        
+        # Update speed with acceleration/deceleration
+        if self.speed < self.desired_speed:
+            self.acceleration = ACCELERATION
+        else:
+            self.acceleration = -DECELERATION
+        
+        self.speed = max(MIN_SPEED, min(MAX_SPEED, self.speed + self.acceleration))
+        self.x += self.speed
+    
+    def draw(self, screen):
+        rect = pygame.Rect(self.x, self.y, CAR_WIDTH, CAR_HEIGHT)
+        pygame.draw.rect(screen, self.color, rect)
+        pygame.draw.rect(screen, BLACK, rect, 2)
+        
+        # Draw speed indicator
+        speed_text = font_small.render(f"{self.speed:.1f}", True, BLACK)
+        screen.blit(speed_text, (self.x + 5, self.y + 5))
+
+class TrafficSimulation:
+    def __init__(self):
+        self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+        pygame.display.set_caption("Traffic Flow Simulation")
+        self.clock = pygame.time.Clock()
+        self.running = True
+        
+        # Create traffic light at intersection
+        self.traffic_light = TrafficLight(
+            x=WINDOW_WIDTH // 2,
+            red_duration=120,
+            yellow_duration=30,
+            green_duration=120,
+            current_state=TrafficLightState.GREEN,
+            timer=120
+        )
+        
+        self.cars: List[Car] = []
+        self.spawn_timer = 0
+        self.spawn_rate = 5  # spawn a car every N frames
+        self.paused = False
+        self.show_stats = True
+        self.frame_count = 0
+    
+    def spawn_car(self):
+        """Spawn a new car at the start of the road"""
+        if random.random() < 0.7:  # 70% chance each spawn opportunity
+            lane = random.randint(0, NUM_LANES - 1)
+            y = lane * LANE_HEIGHT + (LANE_HEIGHT - CAR_HEIGHT) // 2
+            car = Car(-CAR_WIDTH, y, lane)
+            self.cars.append(car)
+    
+    def handle_input(self):
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                self.running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_SPACE:
+                    self.paused = not self.paused
+                elif event.key == pygame.K_s:
+                    self.show_stats = not self.show_stats
+                elif event.key == pygame.K_r:
+                    self.reset()
+                elif event.key == pygame.K_UP:
+                    self.traffic_light.green_duration = min(300, self.traffic_light.green_duration + 10)
+                elif event.key == pygame.K_DOWN:
+                    self.traffic_light.green_duration = max(30, self.traffic_light.green_duration - 10)
+    
+    def update(self):
+        if not self.paused:
+            # Spawn cars
+            self.spawn_timer += 1
+            if self.spawn_timer >= self.spawn_rate:
+                self.spawn_car()
+                self.spawn_timer = 0
+            
+            # Update traffic light
+            self.traffic_light.update()
+            
+            # Update cars
+            for car in self.cars[:]:
+                car.update(self.cars, self.traffic_light)
+                # Remove cars that left the screen
+                if car.x > WINDOW_WIDTH:
+                    self.cars.remove(car)
+            
+            self.frame_count += 1
+    
+    def draw(self):
+        self.screen.fill(GRAY)
+        
+        # Draw road lanes
+        for lane in range(NUM_LANES):
+            y = lane * LANE_HEIGHT
+            pygame.draw.rect(self.screen, LIGHT_GRAY, (0, y, WINDOW_WIDTH, LANE_HEIGHT))
+            # Lane dividers
+            if lane < NUM_LANES - 1:
+                pygame.draw.line(self.screen, WHITE, (0, y + LANE_HEIGHT), (WINDOW_WIDTH, y + LANE_HEIGHT), 2)
+        
+        # Draw traffic light
+        light_y = ROAD_WIDTH + 20
+        pygame.draw.circle(self.screen, self.traffic_light.get_color(), 
+                          (int(self.traffic_light.x), light_y), 15)
+        state_text = font_small.render(self.traffic_light.current_state.name, True, WHITE)
+        self.screen.blit(state_text, (self.traffic_light.x - 25, light_y + 25))
+        
+        # Draw traffic light activation zone
+        pygame.draw.line(self.screen, RED, 
+                        (self.traffic_light.x, 0), 
+                        (self.traffic_light.x, ROAD_WIDTH), 2)
+        
+        # Draw cars
+        for car in self.cars:
+            car.draw(self.screen)
+        
+        # Draw statistics
+        if self.show_stats:
+            stats = [
+                f"Cars: {len(self.cars)}",
+                f"Light: {self.traffic_light.current_state.name} ({self.traffic_light.timer})",
+                f"Green Duration: {self.traffic_light.green_duration}",
+                f"Avg Speed: {sum(car.speed for car in self.cars) / max(1, len(self.cars)):.2f}",
+                "",
+                "Controls:",
+                "SPACE: Pause/Resume",
+                "S: Toggle Stats",
+                "UP/DOWN: Adjust Green Light",
+                "R: Reset"
+            ]
+            
+            y_offset = 10
+            for stat in stats:
+                text = font.render(stat, True, WHITE)
+                self.screen.blit(text, (10, y_offset))
+                y_offset += 25
+        
+        pygame.display.flip()
+    
+    def reset(self):
+        self.cars = []
+        self.spawn_timer = 0
+        self.frame_count = 0
+        self.traffic_light.current_state = TrafficLightState.GREEN
+        self.traffic_light.timer = self.traffic_light.green_duration
+    
+    def run(self):
+        while self.running:
+            self.handle_input()
+            self.update()
+            self.draw()
+            self.clock.tick(FPS)
+        
+        pygame.quit()
+
+# Font setup
+font = pygame.font.Font(None, 20)
+font_small = pygame.font.Font(None, 12)
+
+if __name__ == "__main__":
+    sim = TrafficSimulation()
+    sim.run()
